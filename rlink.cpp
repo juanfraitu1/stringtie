@@ -2,6 +2,7 @@
 #include "GBitVec.h"
 #include <float.h>
 #include "GThreads.h"
+#include "parity_decisions.h"
 
 //#define GMEMTRACE 1  //debugging memory allocation
 #ifdef GMEMTRACE
@@ -2298,6 +2299,8 @@ CGraphnode *longtrim(int s, int g, int refstart,int nodeend, int &nls, int &nle,
 				tmpcov+=trthr;
 				float tmp=graphno-1;
 				uint prevend=graphnode->end;
+				if(lend[nle].predno>=32079000 && graphnode->start<=32080000)
+					fprintf(stderr,"[DBG225] longtrim lend SPLIT: node[%d-%d] -> hardend at %d, new node [%d-%u]\n",graphnode->start,graphnode->end,lend[nle].predno,lend[nle].predno+1,prevend);
 				graphnode->end=lend[nle].predno;
 				CGraphnode *prevnode=graphnode;
 				graphnode->hardend=true;
@@ -3298,6 +3301,10 @@ int create_graph(int refstart,int s,int g,CBundle *bundle,GPVec<CBundlenode>& bn
 
 	    uint currentstart=bundlenode->start; // current start is bundlenode's start
 	    uint endbundle=bundlenode->end; // initialize end with bundlenode's end for now
+	    // STRG225 debug: print bundlenode boundaries
+	    if(endbundle>=32079000 && currentstart<=32080000 && refstart>=32000000) {
+	    	fprintf(stderr,"[DBG225] bundlenode: start=%u end=%u refstart=%d bpcov_count=%d\n",currentstart,endbundle,refstart,bpcov->Count());
+	    }
 
 	    int end=0;
 	    while(nje<njunctions && ejunction[nje]->end<=currentstart) { // read all junction ends at or before the current start -> assuming there are any (at this point, smaller junction ends should not be relevant to this bundle/currentstart
@@ -3443,6 +3450,9 @@ int create_graph(int refstart,int s,int g,CBundle *bundle,GPVec<CBundlenode>& bn
 	    				if(sumendleft*ERROR_PERC>sumendright) {
 	    					bool addend=true;
 	    					int istart=refstart+i-CHI_THR-1;
+	    					// STRG225 debug
+	    					if(endbundle>=32079000 && currentstart<=32080000 && refstart>=32000000)
+	    						fprintf(stderr,"[DBG225] sw lend candidate: i=%d istart=%d diffval[m]=%f covend=%u\n",i,istart,(double)diffval[m],(uint)(endbundle-refstart-longintronanchor));
 	    					if(lend.Count()) {
 	    						int j=lend.Count()-1;
 	    						if(abs(istart-lend[j].predno)<CHI_WIN) {
@@ -3462,6 +3472,12 @@ int create_graph(int refstart,int s,int g,CBundle *bundle,GPVec<CBundlenode>& bn
 	    		}
 	    		//for(int i=0;i<lstart.Count();i++) fprintf(stderr,"s=%d start at coord %d with cov=%f\n",s,lstart[i].predno,lstart[i].cov);
 	    		//for(int i=0;i<lend.Count();i++) fprintf(stderr,"s=%d end at coord %d with cov=%f\n",s,lend[i].predno,lend[i].cov);
+	    		// STRG225 debug: print all detected lend/lstart events for the region
+	    		if(endbundle>=32079000 && currentstart<=32080000 && refstart>=32000000) {
+	    			for(int dbgi=0;dbgi<lstart.Count();dbgi++) fprintf(stderr,"[DBG225]   lstart[%d].predno=%d cov=%f\n",dbgi,lstart[dbgi].predno,lstart[dbgi].cov);
+	    			for(int dbgi=0;dbgi<lend.Count();dbgi++) fprintf(stderr,"[DBG225]   lend[%d].predno=%d cov=%f\n",dbgi,lend[dbgi].predno,lend[dbgi].cov);
+	    			fprintf(stderr,"[DBG225]   covend_abs=%u max_lend_detect=%u\n",(uint)(endbundle-longintronanchor),(uint)(endbundle-longintronanchor-CHI_THR-2));
+	    		}
 
 	    	}
 	    }
@@ -3489,6 +3505,8 @@ int create_graph(int refstart,int s,int g,CBundle *bundle,GPVec<CBundlenode>& bn
 
 	    //fprintf(stderr,"create graph 1\n");
 	    CGraphnode *graphnode=create_graphnode(s,g,currentstart,endbundle,graphno,bundlenode,bundle2graph,no2gnode); // creates a $graphno graphnode  with start at bundle start, and end at bundle end
+	    if(endbundle>=32079000 && currentstart<=32080000 && refstart>=32000000)
+	    	fprintf(stderr,"[DBG225] create_graphnode id=%d start=%u end=%u\n",graphno,currentstart,endbundle);
 	    graphno++;
 
 	    if(end) { // I might have nodes finishing here; but I have a junction finishing here for sure
@@ -3771,6 +3789,8 @@ int create_graph(int refstart,int s,int g,CBundle *bundle,GPVec<CBundlenode>& bn
 	    				graphnode,source,sink,futuretr,graphno,bpcov,bundlenode,bundle2graph,no2gnode,edgeno);
 	    	if(trim && !longreads && !mergeMode) graphnode=trimnode_all(s,g,refstart,endbundle,graphnode,source,sink,bpcov,futuretr,graphno,bundlenode,bundle2graph,no2gnode,edgeno,tstartend,f); // do something to find intermediate nodes; alternatively, I could only do this for end nodes
 
+	    	if(endbundle>=32079000 && graphnode->start<=32080000 && refstart>=32000000)
+	    		fprintf(stderr,"[DBG225] final: graphnode[%d] set end=%u (endbundle=%u)\n",graphnode->nodeid,endbundle,endbundle);
 	    	graphnode->end=endbundle;
 	    	// COUNT EDGE HERE (this is an edge to sink)
 	    	edgeno++;
@@ -10086,8 +10106,73 @@ void get_trf_long_mix(int gno,int edgeno, GIntHash<int> &gpos,GPVec<CGraphnode>&
 	GVec<CTransfrag> keeptrf;
 	GVec<int> checktrf;
 
+	// parity_decisions: pre-depletion bundle snapshot — one event per long-read transfrag
+	// BEFORE any flow extraction.  entry_abund in path_extracted events is set to p->longcov
+	// (= transfrag->abundance at seed-loop entry), so the transfrag_pre_depl event captures
+	// the state of ALL transfrags before any of them deplete each other.
+	if (pd_enabled()) {
+		const char* pe_chrom = bdata->refseq.chars();
+		for (int f = trflong.Count()-1; f >= 0; f--) {
+			int t = trflong[f];
+			if (t < 0) continue;
+			CTransfrag* tf = transfrag[t];
+			if (!tf || tf->nodes.Count() == 0) continue;
+			uint tf_s = no2gnode[tf->nodes[0]]->start;
+			uint tf_e = no2gnode[tf->nodes.Last()]->end;
+			std::string ti;
+			int n_ti = 0;
+			for (int ni = 0; ni + 1 < tf->nodes.Count(); ni++) {
+				CGraphnode* na = no2gnode[tf->nodes[ni]];
+				CGraphnode* nb = no2gnode[tf->nodes[ni+1]];
+				if (na->end + 1 < nb->start) {
+					if (!ti.empty()) ti.push_back(',');
+					char ibuf[64];
+					std::snprintf(ibuf, sizeof(ibuf), "%lu-%lu",
+						(unsigned long)(na->end + 1),
+						(unsigned long)(nb->start - 1));
+					ti.append(ibuf);
+					n_ti++;
+				}
+			}
+			char tp[1024];
+			std::snprintf(tp, sizeof(tp),
+				"\"idx\":%d,\"abund\":%g,\"n_introns\":%d,\"introns\":\"%s\"",
+				t, tf->abundance, n_ti, ti.c_str());
+			pd_emit("transfrag_pre_depl", pe_chrom,
+				(unsigned long)tf_s, (unsigned long)tf_e, sign, tp);
+		}
+	}
+
 	parse_trflong(gno,geneno,sign,keeptrf,checktrf,trflong,path,pathpat,transfrag,gpos,istranscript,no2gnode,guides,pred,nodecov,noderate,first,false);
 	if(!eonly && isnascent && guides.Count()) parse_trflong(gno,geneno,sign,keeptrf,checktrf,trflong,path,pathpat,transfrag,gpos,istranscript,no2gnode,guides,pred,nodecov,noderate,first,true);
+
+	// parity_decisions: emit path_extracted for newly-produced predictions.
+	// p->longcov = transfrag->abundance at seed-loop entry = entry_abund (same value).
+	if (pd_enabled()) {
+		const char* pe_chrom = bdata->refseq.chars();
+		for (int pi = npred; pi < pred.Count(); pi++) {
+			CPrediction* p = pred[pi];
+			if (!p) continue;
+			std::string introns;
+			introns.reserve(64);
+			char buf[64];
+			// Match rustle's intron convention: [intron_first_base, intron_last_base] 1-based inclusive.
+			for (int ei = 0; ei + 1 < p->exons.Count(); ei++) {
+				if (!introns.empty()) introns.push_back(',');
+				std::snprintf(buf, sizeof(buf), "%lu-%lu",
+					(unsigned long)(p->exons[ei].end + 1),
+					(unsigned long)(p->exons[ei+1].start - 1));
+				introns.append(buf);
+			}
+			char payload[1024];
+			std::snprintf(payload, sizeof(payload),
+				"\"cov\":%g,\"longcov\":%g,\"entry_abund\":%g,\"nexons\":%d,\"tlen\":%d,\"introns\":\"%s\"",
+				p->cov, p->longcov, p->longcov, p->exons.Count(), p->tlen, introns.c_str());
+			pd_emit("path_extracted", pe_chrom,
+				(unsigned long)p->start, (unsigned long)p->end,
+				p->strand, payload);
+		}
+	}
 
 	//keeptrf.Sort(longtrCmp); // most abundant transfrag in the graph come first, then the ones with most nodes, then the ones more complete
 
@@ -10493,8 +10578,70 @@ void get_trf_long(int gno,int edgeno, GIntHash<int> &gpos,GPVec<CGraphnode>& no2
 
 	 bool first=true;
 
+	 // parity_decisions: pre-depletion bundle snapshot (second call site, short-read guided path).
+	 if (pd_enabled()) {
+		 const char* pe_chrom = bdata->refseq.chars();
+		 for (int f = trflong.Count()-1; f >= 0; f--) {
+			 int t = trflong[f];
+			 if (t < 0) continue;
+			 CTransfrag* tf = transfrag[t];
+			 if (!tf || tf->nodes.Count() == 0) continue;
+			 uint tf_s = no2gnode[tf->nodes[0]]->start;
+			 uint tf_e = no2gnode[tf->nodes.Last()]->end;
+			 std::string ti;
+			 int n_ti = 0;
+			 for (int ni = 0; ni + 1 < tf->nodes.Count(); ni++) {
+				 CGraphnode* na = no2gnode[tf->nodes[ni]];
+				 CGraphnode* nb = no2gnode[tf->nodes[ni+1]];
+				 if (na->end + 1 < nb->start) {
+					 if (!ti.empty()) ti.push_back(',');
+					 char ibuf[64];
+					 std::snprintf(ibuf, sizeof(ibuf), "%lu-%lu",
+						 (unsigned long)(na->end + 1),
+						 (unsigned long)(nb->start - 1));
+					 ti.append(ibuf);
+					 n_ti++;
+				 }
+			 }
+			 char tp[1024];
+			 std::snprintf(tp, sizeof(tp),
+				 "\"idx\":%d,\"abund\":%g,\"n_introns\":%d,\"introns\":\"%s\"",
+				 t, tf->abundance, n_ti, ti.c_str());
+			 pd_emit("transfrag_pre_depl", pe_chrom,
+				 (unsigned long)tf_s, (unsigned long)tf_e, sign, tp);
+		 }
+	 }
+
 	 parse_trflong(gno,geneno,sign,keeptrf,checktrf,trflong,path,pathpat,transfrag,gpos,istranscript,no2gnode,guides,pred,nodecov,noderate,first,false);
 	 if(!eonly && isnascent && guides.Count()) parse_trflong(gno,geneno,sign,keeptrf,checktrf,trflong,path,pathpat,transfrag,gpos,istranscript,no2gnode,guides,pred,nodecov,noderate,first,true);
+
+	 // parity_decisions: emit path_extracted for newly-produced predictions.
+	 // p->longcov = transfrag->abundance at seed-loop entry = entry_abund (same value).
+	 if (pd_enabled()) {
+		 const char* pe_chrom = bdata->refseq.chars();
+		 for (int pi = npred; pi < pred.Count(); pi++) {
+			 CPrediction* p = pred[pi];
+			 if (!p) continue;
+			 std::string introns;
+			 introns.reserve(64);
+			 char buf[64];
+			 // Match rustle's intron convention: [intron_first_base, intron_last_base] 1-based inclusive.
+			 for (int ei = 0; ei + 1 < p->exons.Count(); ei++) {
+				 if (!introns.empty()) introns.push_back(',');
+				 std::snprintf(buf, sizeof(buf), "%lu-%lu",
+					 (unsigned long)(p->exons[ei].end + 1),
+					 (unsigned long)(p->exons[ei+1].start - 1));
+				 introns.append(buf);
+			 }
+			 char payload[1024];
+			 std::snprintf(payload, sizeof(payload),
+				 "\"cov\":%g,\"longcov\":%g,\"entry_abund\":%g,\"nexons\":%d,\"tlen\":%d,\"introns\":\"%s\"",
+				 p->cov, p->longcov, p->longcov, p->exons.Count(), p->tlen, introns.c_str());
+			 pd_emit("path_extracted", pe_chrom,
+				 (unsigned long)p->start, (unsigned long)p->end,
+				 p->strand, payload);
+		 }
+	 }
 
 	 //keeptrf.Sort(longtrCmp); // most abundant transfrag in the graph come first, then the ones with most nodes, then the ones more complete
 
@@ -16421,6 +16568,34 @@ int infer_transcripts(BundleData* bundle) {
 
 		count_good_junctions(bundle);
 
+		if (pd_enabled()) {
+			GList<CJunction>& jlist = bundle->junction;
+			const char* cname = bundle->refseq.chars();
+			for (int ji = 0; ji < jlist.Count(); ji++) {
+				CJunction* j = jlist[ji];
+				if (!j) continue;
+				char strand_c = (j->strand > 0) ? '+' : ((j->strand < 0) ? '-' : '.');
+				bool accepted = (j->strand != 0) && (j->mm >= 0);
+				char payload[256];
+				std::snprintf(payload, sizeof(payload),
+					"\"accepted\":%s,\"strand\":%d,\"mm\":%g,\"nreads\":%g,\"nreads_good\":%g,\"nm\":%g,\"leftsupport\":%g,\"rightsupport\":%g,\"guide_match\":%d",
+					accepted ? "true" : "false",
+					(int)j->strand,
+					(double)j->mm,
+					(double)j->nreads,
+					(double)j->nreads_good,
+					(double)j->nm,
+					(double)j->leftsupport,
+					(double)j->rightsupport,
+					(int)j->guide_match);
+				pd_emit("junction_accept", cname,
+					(unsigned long)j->start,
+					(unsigned long)j->end,
+					strand_c,
+					payload);
+			}
+		}
+
 		geneno = build_graphs(bundle);
 	}
 
@@ -17564,6 +17739,16 @@ bool small_overlap(GList<CPrediction>& pred, int i,int j, OvlTracker& overlaps) 
 
 }
 
+// Debug helper: log when a prediction covering mini-exon B region gets eliminated
+static void dbg_falseflag(GList<CPrediction>& pred, int n, const char* reason) {
+	if(pred[n]->start<=20544039 && pred[n]->end>=20543917 &&
+	   pred[n]->start>=20530000 && pred[n]->end<=20570000) {
+		fprintf(stderr,"[DBG329] falseflag pred[%d] %d-%d cov=%.2f nexons=%d reason=%s\n",
+			n,pred[n]->start,pred[n]->end,pred[n]->cov,pred[n]->exons.Count(),reason);
+	}
+}
+#define FALSEFLAG(pred,n,reason) do { pred[n]->flag=false; dbg_falseflag(pred,n,reason); } while(0)
+
 int print_predcluster(GList<CPrediction>& pred,int geneno,GStr& refname,
 		GVec<CGene>& refgene, GHash<int>& hashgene, GVec<CGene>& predgene, BundleData* bundleData,bool checkincomplete) {
 
@@ -17678,6 +17863,40 @@ int print_predcluster(GList<CPrediction>& pred,int geneno,GStr& refname,
 		//pred[0]->exoncov[j]=0;
 	}
 
+	if(pd_enabled() && pred[0]->exons.Count()>=2) {
+		std::string il_mask, il_icovs, il_ecovs;
+		double pile_exon_sum=0.0; int pile_exon_len=0;
+		char buf[64];
+		for(int j=0;j<pred[0]->exons.Count();j++) {
+			int es=pred[0]->exons[j].start-bundleData->start;
+			int ee=pred[0]->exons[j].end-bundleData->start;
+			int elen=pred[0]->exons[j].len();
+			double ec=elen>0?get_cov(1,es,ee,bpcov)/elen:0.0;
+			if(!il_ecovs.empty()) il_ecovs.push_back(',');
+			std::snprintf(buf,sizeof(buf),"%.4g",ec); il_ecovs.append(buf);
+			pile_exon_sum+=get_cov(1,es,ee,bpcov); pile_exon_len+=elen;
+		}
+		double pile_cov=pile_exon_len>0?pile_exon_sum/pile_exon_len:0.0;
+		for(int j=1;j<pred[0]->exons.Count();j++) {
+			int is_s=pred[0]->exons[j-1].end+1-bundleData->start;
+			int is_e=pred[0]->exons[j].start-1-bundleData->start;
+			int ilen=(int)(pred[0]->exons[j].start-pred[0]->exons[j-1].end)-1;
+			double ic=ilen>0?get_cov(1,is_s,is_e,bpcov)/ilen:0.0;
+			if(!il_icovs.empty()) il_icovs.push_back(',');
+			std::snprintf(buf,sizeof(buf),"%.4g",ic); il_icovs.append(buf);
+			if(!il_mask.empty()) il_mask.push_back(',');
+			il_mask.push_back(intron[j-1]?'1':'0');
+		}
+		char payload[4096];
+		std::snprintf(payload,sizeof(payload),
+			"\"cov\":%g,\"longcov\":%g,\"tlen\":%d,\"pileup_cov\":%.4g,"
+			"\"intron_low\":\"%s\",\"intron_covs\":\"%s\",\"exon_covs\":\"%s\"",
+			pred[0]->cov,pred[0]->longcov,pred[0]->tlen,pile_cov,
+			il_mask.c_str(),il_icovs.c_str(),il_ecovs.c_str());
+		pd_emit("pred_intron_low",bundleData->refseq.chars(),
+			(unsigned long)pred[0]->start,(unsigned long)pred[0]->end,
+			pred[0]->strand,payload);
+	}
 	lowintron.Add(intron);
 
 	nextmaxint=maxint;
@@ -17760,6 +17979,40 @@ int print_predcluster(GList<CPrediction>& pred,int geneno,GStr& refname,
 			//pred[n]->exoncov[j]=0;
 		}
 
+		if(pd_enabled() && pred[n]->exons.Count()>=2) {
+			std::string il_mask, il_icovs, il_ecovs;
+			double pile_exon_sum=0.0; int pile_exon_len=0;
+			char buf[64];
+			for(int j=0;j<pred[n]->exons.Count();j++) {
+				int es=pred[n]->exons[j].start-bundleData->start;
+				int ee=pred[n]->exons[j].end-bundleData->start;
+				int elen=pred[n]->exons[j].len();
+				double ec=elen>0?get_cov(1,es,ee,bpcov)/elen:0.0;
+				if(!il_ecovs.empty()) il_ecovs.push_back(',');
+				std::snprintf(buf,sizeof(buf),"%.4g",ec); il_ecovs.append(buf);
+				pile_exon_sum+=get_cov(1,es,ee,bpcov); pile_exon_len+=elen;
+			}
+			double pile_cov=pile_exon_len>0?pile_exon_sum/pile_exon_len:0.0;
+			for(int j=1;j<pred[n]->exons.Count();j++) {
+				int is_s=pred[n]->exons[j-1].end+1-bundleData->start;
+				int is_e=pred[n]->exons[j].start-1-bundleData->start;
+				int ilen=(int)(pred[n]->exons[j].start-pred[n]->exons[j-1].end)-1;
+				double ic=ilen>0?get_cov(1,is_s,is_e,bpcov)/ilen:0.0;
+				if(!il_icovs.empty()) il_icovs.push_back(',');
+				std::snprintf(buf,sizeof(buf),"%.4g",ic); il_icovs.append(buf);
+				if(!il_mask.empty()) il_mask.push_back(',');
+				il_mask.push_back(intron[j-1]?'1':'0');
+			}
+			char payload[4096];
+			std::snprintf(payload,sizeof(payload),
+				"\"cov\":%g,\"longcov\":%g,\"tlen\":%d,\"pileup_cov\":%.4g,"
+				"\"intron_low\":\"%s\",\"intron_covs\":\"%s\",\"exon_covs\":\"%s\"",
+				pred[n]->cov,pred[n]->longcov,pred[n]->tlen,pile_cov,
+				il_mask.c_str(),il_icovs.c_str(),il_ecovs.c_str());
+			pd_emit("pred_intron_low",bundleData->refseq.chars(),
+				(unsigned long)pred[n]->start,(unsigned long)pred[n]->end,
+				pred[n]->strand,payload);
+		}
 		lowintron.Add(intron);
 
 		/*
@@ -17916,6 +18169,7 @@ int print_predcluster(GList<CPrediction>& pred,int geneno,GStr& refname,
 	GVec< GVec<int> > bettercov(npred, ivec);
 
 	predord.Sort(predordCmp); // sort predictions from the most highest coverage to lowest
+
 	for(int i=0;i<predord.Count()-1;i++) {
 
 		if(pred[predord[i].predno]->flag) {
@@ -17935,13 +18189,16 @@ int print_predcluster(GList<CPrediction>& pred,int geneno,GStr& refname,
 						uint anchor=longintronanchor;
 						if(pred[n2]->tlen<0 && pred[n2]->cov>readthr) anchor=junctionsupport;
 						if(pred[n2]->exons[0].len()<anchor || pred[n2]->exons.Last().len()<anchor) {
-							//fprintf(stderr,"falseflag: pred[%d] n2=%d has low first/last exon\n",n2,n2);
+							dbg_falseflag(pred,n2,"short-first-last-exon");
 							pred[n2]->flag=false;
 							//if(pred[n2]->linkpred) pred[n2]->linkpred->flag=false;
 						}
 						else if(retainedintron(pred,n1,n2,lowintron)) {
-							//if(ret>1 || pred[n2]->cov<ERROR_PERC*pred[n1]->cov) {
-							//fprintf(stderr,"falseflag: pred[%d] n2=%d has low intron coverage\n",n2,n2);
+							if(pred[n2]->start<=20544039 && pred[n2]->end>=20543917 && pred[n2]->start>=20530000 && pred[n2]->end<=20570000)
+								fprintf(stderr,"[DBG329-ri] n1=%d %d-%d cov=%.2f nexons=%d vs n2=%d %d-%d cov=%.2f nexons=%d ret=%d\n",
+									n1,pred[n1]->start,pred[n1]->end,pred[n1]->cov,pred[n1]->exons.Count(),
+									n2,pred[n2]->start,pred[n2]->end,pred[n2]->cov,pred[n2]->exons.Count(),retainedintron(pred,n1,n2,lowintron));
+							dbg_falseflag(pred,n2,"retained-intron");
 							pred[n2]->flag=false;
 							//if(pred[n2]->linkpred) pred[n2]->linkpred->flag=false;
 							//}
@@ -17992,7 +18249,7 @@ int print_predcluster(GList<CPrediction>& pred,int geneno,GStr& refname,
 	    				//else if(pred[n2]->cov<isofrac*pred[n1]->cov) pred[n2]->flag=false;  // I am only considering inclusions here since this might change allocations
 	    				else if(pred[n2]->exons.Count()<=pred[n1]->exons.Count() &&
 						        pred[n1]->cov>pred[n2]->cov*DROP && included_pred(pred,n1,n2,(uint)bundleData->start,bpcov)) {
-	    					pred[n2]->flag=false;
+	    					dbg_falseflag(pred,n2,"included-in-n1-via-DROP"); pred[n2]->flag=false;
 	    					//if(pred[n2]->linkpred) pred[n2]->linkpred->flag=false;
 	    					//fprintf(stderr,"falseflag: ...included elimination of pred[%d] n2=%d by n1=%d\n",n2,n2,n1);
 	    				}
@@ -18165,7 +18422,7 @@ int print_predcluster(GList<CPrediction>& pred,int geneno,GStr& refname,
 						}
 
 						if(longunder) {
-							//fprintf(stderr,"flaseflag: pred[%d] has low cov=%f percentage from usedcoverage=%f\n",n,pred[n]->cov,usedcov[s]);
+							fprintf(stderr,"[DBG329-longunder] pred[%d] %d-%d cov=%.2f nexons=%d isofrac=%.4f multicov=%.2f usedcov=%.2f\n",n,pred[n]->start,pred[n]->end,pred[n]->cov,pred[n]->exons.Count(),isofrac,multicov[s],usedcov[s]);
 							pred[n]->flag=false;
 							//if(pred[n]->linkpred) pred[n]->linkpred->flag=false;
 						}
@@ -18725,6 +18982,20 @@ int print_predcluster(GList<CPrediction>& pred,int geneno,GStr& refname,
 		maxint=nextmaxint;
 	}
 
+
+	// DBG329: log final flag status for predictions covering mini-exon B [20543917-20544039]
+	for(int _di=0;_di<npred;_di++) {
+		if(pred[_di]->start<=20544039 && pred[_di]->end>=20543917 &&
+		   pred[_di]->start>=20530000 && pred[_di]->end<=20570000 && pred[_di]->exons.Count()>2) {
+			bool _has_me=false;
+			for(int _e=0;_e<pred[_di]->exons.Count();_e++) {
+				if(pred[_di]->exons[_e].start<=20544039 && pred[_di]->exons[_e].end>=20543917) { _has_me=true; break; }
+			}
+			if(_has_me)
+				fprintf(stderr,"[DBG329-end] pred[%d] %d-%d cov=%.2f nexons=%d flag=%d has_mini_exon=1\n",
+					_di,pred[_di]->start,pred[_di]->end,pred[_di]->cov,pred[_di]->exons.Count(),pred[_di]->flag);
+		}
+	}
 
 	geneno+=transcripts.Count();
 
