@@ -3227,6 +3227,32 @@ int create_graph(int refstart,int s,int g,CBundle *bundle,GPVec<CBundlenode>& bn
 
 	GVec<float>* bpcov = bdata ? bdata->bpcov : NULL; // I might want to use a different type of data for bpcov to save memory in the case of very long bundles
 
+	// parity_decisions: bundlenode_list — coverage-graph node structure.
+	// Emitted once per create_graph call (one per strand per bundle component).
+	// Enables cross-tool diff of the fundamental coverage graph before any
+	// transfrag construction. Key: (bundlenode_list, bundle_start, bundle_end, strand).
+	if (pd_enabled() && bdata) {
+		const char* bn_chrom = bdata->refseq.chars();
+		char bn_sign = (s == 1) ? '+' : (s == 0 ? '-' : '.');
+		unsigned long bn_start = (unsigned long)bnode[bundle->startnode]->start;
+		unsigned long bn_end   = (unsigned long)bnode[bundle->lastnodeid]->end;
+		std::string bnodes_str;
+		int n_bnodes = 0;
+		CBundlenode* bn_cur = bnode[bundle->startnode];
+		while (bn_cur != NULL) {
+			if (!bnodes_str.empty()) bnodes_str.push_back(',');
+			char nbuf[64];
+			std::snprintf(nbuf, sizeof(nbuf), "%u-%u:%.1f",
+				(unsigned)bn_cur->start, (unsigned)bn_cur->end, (float)bn_cur->cov);
+			bnodes_str.append(nbuf);
+			n_bnodes++;
+			bn_cur = bn_cur->nextnode;
+		}
+		std::string bn_payload = "\"n_nodes\":" + std::to_string(n_bnodes)
+			+ ",\"nodes\":\"" + bnodes_str + "\"";
+		pd_emit("bundlenode_list", bn_chrom, bn_start, bn_end, bn_sign, bn_payload.c_str());
+	}
+
 	CGraphnode* source=new CGraphnode(0,0,0);
 	no2gnode[s][g].Add(source);
 	CGraphnode* sink=new CGraphnode();
@@ -10134,12 +10160,15 @@ void get_trf_long_mix(int gno,int edgeno, GIntHash<int> &gpos,GPVec<CGraphnode>&
 					n_ti++;
 				}
 			}
-			char tp[1024];
-			std::snprintf(tp, sizeof(tp),
-				"\"idx\":%d,\"abund\":%g,\"n_introns\":%d,\"introns\":\"%s\"",
-				t, tf->abundance, n_ti, ti.c_str());
+			char tp_hdr[128];
+			std::snprintf(tp_hdr, sizeof(tp_hdr),
+				"\"idx\":%d,\"abund\":%g,\"n_introns\":%d,\"introns\":\"",
+				t, tf->abundance, n_ti);
+			std::string tp(tp_hdr);
+			tp += ti;
+			tp += "\"";
 			pd_emit("transfrag_pre_depl", pe_chrom,
-				(unsigned long)tf_s, (unsigned long)tf_e, sign, tp);
+				(unsigned long)tf_s, (unsigned long)tf_e, sign, tp.c_str());
 		}
 	}
 
@@ -10164,13 +10193,16 @@ void get_trf_long_mix(int gno,int edgeno, GIntHash<int> &gpos,GPVec<CGraphnode>&
 					(unsigned long)(p->exons[ei+1].start - 1));
 				introns.append(buf);
 			}
-			char payload[1024];
-			std::snprintf(payload, sizeof(payload),
-				"\"cov\":%g,\"longcov\":%g,\"entry_abund\":%g,\"nexons\":%d,\"tlen\":%d,\"introns\":\"%s\"",
-				p->cov, p->longcov, p->longcov, p->exons.Count(), p->tlen, introns.c_str());
+			char pe_hdr[256];
+			std::snprintf(pe_hdr, sizeof(pe_hdr),
+				"\"source\":\"flow\",\"cov\":%g,\"longcov\":%g,\"entry_abund\":%g,\"nexons\":%d,\"tlen\":%d,\"introns\":\"",
+				p->cov, p->longcov, p->longcov, p->exons.Count(), p->tlen);
+			std::string payload(pe_hdr);
+			payload += introns;
+			payload += "\"";
 			pd_emit("path_extracted", pe_chrom,
 				(unsigned long)p->start, (unsigned long)p->end,
-				p->strand, payload);
+				p->strand, payload.c_str());
 		}
 	}
 
@@ -10180,6 +10212,35 @@ void get_trf_long_mix(int gno,int edgeno, GIntHash<int> &gpos,GPVec<CGraphnode>&
 	if(keeptrf.Count() && keeptrf[0].guide) guide=true;
 	for(int c=0;c<checktrf.Count();c++) if(transfrag[checktrf[c]]->guide || transfrag[checktrf[c]]->abundance>=readthr) { // only in this case it is worth considering it as a potential prediction
 		 int t=checktrf[c];
+		 if (pd_enabled() && transfrag[t]->nodes.Count() > 0) {
+			 std::string ce_chain;
+			 char ce_ibuf[64];
+			 int ce_n = 0;
+			 for (int ni = 0; ni + 1 < transfrag[t]->nodes.Count(); ni++) {
+				 CGraphnode* ce_na = no2gnode[transfrag[t]->nodes[ni]];
+				 CGraphnode* ce_nb = no2gnode[transfrag[t]->nodes[ni+1]];
+				 if (ce_na->end + 1 < ce_nb->start) {
+					 if (!ce_chain.empty()) ce_chain.push_back(',');
+					 std::snprintf(ce_ibuf, sizeof(ce_ibuf), "%lu-%lu",
+						 (unsigned long)(ce_na->end + 1),
+						 (unsigned long)(ce_nb->start - 1));
+					 ce_chain.append(ce_ibuf);
+					 ce_n++;
+				 }
+			 }
+			 uint ce_ts = no2gnode[transfrag[t]->nodes[0]]->start;
+			 uint ce_te = no2gnode[transfrag[t]->nodes.Last()]->end;
+			 char ce_hdr[128];
+			 std::snprintf(ce_hdr, sizeof(ce_hdr),
+				 "\"reason\":\"longrec_fail\",\"abund\":%.4f,\"guide\":%d,\"n_introns\":%d,\"introns\":\"",
+				 transfrag[t]->abundance, (transfrag[t]->guide ? 1 : 0), ce_n);
+			 std::string ce_payload(ce_hdr);
+			 ce_payload += ce_chain;
+			 ce_payload += "\"";
+			 pd_emit("checktrf_enter", bdata->refseq.chars(),
+				 (unsigned long)ce_ts, (unsigned long)ce_te,
+				 sign, ce_payload.c_str());
+		 }
 		 if(!transfrag[t]->shortread && transfrag[t]->nodes.Count()>1) {
 			 /*fprintf(stderr,"checktrf[%d]=%d with abundance=%f with start=%d end=%d nodes:",c,t,transfrag[t]->abundance,transfrag[t]->longstart,transfrag[t]->longend);
 		 	 for(int i=0;i<transfrag[t]->nodes.Count();i++) fprintf(stderr," %d",transfrag[t]->nodes[i]);
@@ -10335,6 +10396,30 @@ void get_trf_long_mix(int gno,int edgeno, GIntHash<int> &gpos,GPVec<CGraphnode>&
 						 p->longcov=transfrag[t]->abundance;
 						 if(g&&isNascent(g)) p->mergename="N";
 						 pred.Add(p);
+
+						 if (pd_enabled()) {
+							 const char* ctrf_chrom = bdata->refseq.chars();
+							 std::string ctrf_introns;
+							 ctrf_introns.reserve(64);
+							 char ctrf_buf[64];
+							 for (int ei = 0; ei + 1 < p->exons.Count(); ei++) {
+								 if (!ctrf_introns.empty()) ctrf_introns.push_back(',');
+								 std::snprintf(ctrf_buf, sizeof(ctrf_buf), "%lu-%lu",
+									 (unsigned long)(p->exons[ei].end + 1),
+									 (unsigned long)(p->exons[ei+1].start - 1));
+								 ctrf_introns.append(ctrf_buf);
+							 }
+							 char ctrf_hdr[256];
+							 std::snprintf(ctrf_hdr, sizeof(ctrf_hdr),
+								 "\"source\":\"checktrf\",\"cov\":%g,\"longcov\":%g,\"entry_abund\":%g,\"nexons\":%d,\"tlen\":%d,\"introns\":\"",
+								 p->cov, p->longcov, p->longcov, p->exons.Count(), p->tlen);
+							 std::string ctrf_payload(ctrf_hdr);
+							 ctrf_payload += ctrf_introns;
+							 ctrf_payload += "\"";
+							 pd_emit("path_extracted", ctrf_chrom,
+								 (unsigned long)p->start, (unsigned long)p->end,
+								 p->strand, ctrf_payload.c_str());
+						 }
 
 						 CTransfrag u(path,pathpat,cov/len);
 						 //u.weak=pred.Count()-1;
@@ -10603,12 +10688,15 @@ void get_trf_long(int gno,int edgeno, GIntHash<int> &gpos,GPVec<CGraphnode>& no2
 					 n_ti++;
 				 }
 			 }
-			 char tp[1024];
-			 std::snprintf(tp, sizeof(tp),
-				 "\"idx\":%d,\"abund\":%g,\"n_introns\":%d,\"introns\":\"%s\"",
-				 t, tf->abundance, n_ti, ti.c_str());
+			 char tp_hdr2[128];
+			 std::snprintf(tp_hdr2, sizeof(tp_hdr2),
+				 "\"idx\":%d,\"abund\":%g,\"n_introns\":%d,\"introns\":\"",
+				 t, tf->abundance, n_ti);
+			 std::string tp2(tp_hdr2);
+			 tp2 += ti;
+			 tp2 += "\"";
 			 pd_emit("transfrag_pre_depl", pe_chrom,
-				 (unsigned long)tf_s, (unsigned long)tf_e, sign, tp);
+				 (unsigned long)tf_s, (unsigned long)tf_e, sign, tp2.c_str());
 		 }
 	 }
 
@@ -10633,13 +10721,16 @@ void get_trf_long(int gno,int edgeno, GIntHash<int> &gpos,GPVec<CGraphnode>& no2
 					 (unsigned long)(p->exons[ei+1].start - 1));
 				 introns.append(buf);
 			 }
-			 char payload[1024];
-			 std::snprintf(payload, sizeof(payload),
-				 "\"cov\":%g,\"longcov\":%g,\"entry_abund\":%g,\"nexons\":%d,\"tlen\":%d,\"introns\":\"%s\"",
-				 p->cov, p->longcov, p->longcov, p->exons.Count(), p->tlen, introns.c_str());
+			 char pe_hdr2[256];
+			 std::snprintf(pe_hdr2, sizeof(pe_hdr2),
+				 "\"source\":\"flow\",\"cov\":%g,\"longcov\":%g,\"entry_abund\":%g,\"nexons\":%d,\"tlen\":%d,\"introns\":\"",
+				 p->cov, p->longcov, p->longcov, p->exons.Count(), p->tlen);
+			 std::string payload2(pe_hdr2);
+			 payload2 += introns;
+			 payload2 += "\"";
 			 pd_emit("path_extracted", pe_chrom,
 				 (unsigned long)p->start, (unsigned long)p->end,
-				 p->strand, payload);
+				 p->strand, payload2.c_str());
 		 }
 	 }
 
@@ -10649,6 +10740,35 @@ void get_trf_long(int gno,int edgeno, GIntHash<int> &gpos,GPVec<CGraphnode>& no2
 	 if(keeptrf.Count() && keeptrf[0].guide) guide=true;
 	 for(int c=0;c<checktrf.Count();c++) if(transfrag[checktrf[c]]->guide || transfrag[checktrf[c]]->abundance>=readthr) { // only in this case it is worth considering it as a potential prediction
 		 int t=checktrf[c];
+		 if (pd_enabled() && transfrag[t]->nodes.Count() > 0) {
+			 std::string ce_chain;
+			 char ce_ibuf[64];
+			 int ce_n = 0;
+			 for (int ni = 0; ni + 1 < transfrag[t]->nodes.Count(); ni++) {
+				 CGraphnode* ce_na = no2gnode[transfrag[t]->nodes[ni]];
+				 CGraphnode* ce_nb = no2gnode[transfrag[t]->nodes[ni+1]];
+				 if (ce_na->end + 1 < ce_nb->start) {
+					 if (!ce_chain.empty()) ce_chain.push_back(',');
+					 std::snprintf(ce_ibuf, sizeof(ce_ibuf), "%lu-%lu",
+						 (unsigned long)(ce_na->end + 1),
+						 (unsigned long)(ce_nb->start - 1));
+					 ce_chain.append(ce_ibuf);
+					 ce_n++;
+				 }
+			 }
+			 uint ce_ts = no2gnode[transfrag[t]->nodes[0]]->start;
+			 uint ce_te = no2gnode[transfrag[t]->nodes.Last()]->end;
+			 char ce_hdr[128];
+			 std::snprintf(ce_hdr, sizeof(ce_hdr),
+				 "\"reason\":\"longrec_fail\",\"abund\":%.4f,\"guide\":%d,\"n_introns\":%d,\"introns\":\"",
+				 transfrag[t]->abundance, (transfrag[t]->guide ? 1 : 0), ce_n);
+			 std::string ce_payload(ce_hdr);
+			 ce_payload += ce_chain;
+			 ce_payload += "\"";
+			 pd_emit("checktrf_enter", bdata->refseq.chars(),
+				 (unsigned long)ce_ts, (unsigned long)ce_te,
+				 sign, ce_payload.c_str());
+		 }
 
 		 /*fprintf(stderr,"checktrf[%d]=%d with abundance=%f and nodes:",c,t,transfrag[t]->abundance);
 		 for(int i=0;i<transfrag[t]->nodes.Count();i++) fprintf(stderr," %d",transfrag[t]->nodes[i]);
@@ -10800,6 +10920,30 @@ void get_trf_long(int gno,int edgeno, GIntHash<int> &gpos,GPVec<CGraphnode>& no2
 				 p->longcov=transfrag[t]->abundance;
 				 p->tlen=-p->tlen; // negative transcript length signifies assembly is from a long read
 				 pred.Add(p);
+
+				 if (pd_enabled()) {
+					 const char* ctrf_chrom = bdata->refseq.chars();
+					 std::string ctrf_introns;
+					 ctrf_introns.reserve(64);
+					 char ctrf_buf[64];
+					 for (int ei = 0; ei + 1 < p->exons.Count(); ei++) {
+						 if (!ctrf_introns.empty()) ctrf_introns.push_back(',');
+						 std::snprintf(ctrf_buf, sizeof(ctrf_buf), "%lu-%lu",
+							 (unsigned long)(p->exons[ei].end + 1),
+							 (unsigned long)(p->exons[ei+1].start - 1));
+						 ctrf_introns.append(ctrf_buf);
+					 }
+					 char ctrf_hdr2[256];
+					 std::snprintf(ctrf_hdr2, sizeof(ctrf_hdr2),
+						 "\"source\":\"checktrf\",\"cov\":%g,\"longcov\":%g,\"entry_abund\":%g,\"nexons\":%d,\"tlen\":%d,\"introns\":\"",
+						 p->cov, p->longcov, p->longcov, p->exons.Count(), p->tlen);
+					 std::string ctrf_payload2(ctrf_hdr2);
+					 ctrf_payload2 += ctrf_introns;
+					 ctrf_payload2 += "\"";
+					 pd_emit("path_extracted", ctrf_chrom,
+						 (unsigned long)p->start, (unsigned long)p->end,
+						 p->strand, ctrf_payload2.c_str());
+				 }
 
 				 /*if(g) fprintf(stderr,"guide =%s ",g->getID());
 				 fprintf(stderr,"2 Added prediction=%d with cov=%.2f ",pred.Count()-1,pred.Last()->cov/len);
@@ -15256,6 +15400,30 @@ int build_graphs(BundleData* bdata) {
 
     				if(guides.Count()) process_refguides(graphno[s][b],edgeno[s][b],gpos[s][b],lastgpos[s][b],no2gnode[s][b],transfrag[s][b],s,guidetrf,bdata);
 
+    				// parity_decisions: graphnode_list — flow-graph nodes after read->node
+    				// coverage accumulation, before process_transfrags (EM/flow estimation).
+    				// Same bundle key as bundlenode_list. Skip source (node 0) and sink (graphno-1).
+    				if (pd_enabled() && bdata && graphno[s][b] >= 3) {
+    					const char* gn_chrom = bdata->refseq.chars();
+    					char gn_sign = (s == 1) ? '+' : (s == 0 ? '-' : '.');
+    					unsigned long gn_start = (unsigned long)no2gnode[s][b][1]->start;
+    					unsigned long gn_end   = (unsigned long)no2gnode[s][b][graphno[s][b]-2]->end;
+    					std::string gnodes_str;
+    					int n_gnodes = 0;
+    					for (int gi = 1; gi < graphno[s][b] - 1; gi++) {
+    						CGraphnode* gn = no2gnode[s][b][gi];
+    						if (!gnodes_str.empty()) gnodes_str.push_back(',');
+    						char gbuf[80];
+    						std::snprintf(gbuf, sizeof(gbuf), "%u-%u:%.1f",
+    							(unsigned)gn->start, (unsigned)gn->end, (float)gn->cov);
+    						gnodes_str.append(gbuf);
+    						n_gnodes++;
+    					}
+    					std::string gn_payload = "\"n_nodes\":" + std::to_string(n_gnodes)
+    						+ ",\"nodes\":\"" + gnodes_str + "\"";
+    					pd_emit("graphnode_list", gn_chrom, gn_start, gn_end, gn_sign, gn_payload.c_str());
+    				}
+
     				GVec<int> trflong; // non-redundant long transfrags that I can use to guide the long read assemblies
     				//process transfrags to eliminate noise, and set compatibilities, and node memberships
     				GVec<float> abundleft;
@@ -18190,6 +18358,15 @@ int print_predcluster(GList<CPrediction>& pred,int geneno,GStr& refname,
 						if(pred[n2]->tlen<0 && pred[n2]->cov>readthr) anchor=junctionsupport;
 						if(pred[n2]->exons[0].len()<anchor || pred[n2]->exons.Last().len()<anchor) {
 							dbg_falseflag(pred,n2,"short-first-last-exon");
+							if(pd_enabled()) {
+								char pk_payload[256];
+								snprintf(pk_payload, sizeof(pk_payload),
+									"\"reason\":\"short_first_last_exon\",\"cov\":%.4f,\"nexons\":%d,\"stage\":\"pairwise\"",
+									pred[n2]->cov, pred[n2]->exons.Count());
+								pd_emit("pred_kill", bundleData->refseq.chars(),
+									(unsigned long)pred[n2]->start, (unsigned long)pred[n2]->end,
+									pred[n2]->strand, pk_payload);
+							}
 							pred[n2]->flag=false;
 							//if(pred[n2]->linkpred) pred[n2]->linkpred->flag=false;
 						}
@@ -18199,6 +18376,15 @@ int print_predcluster(GList<CPrediction>& pred,int geneno,GStr& refname,
 									n1,pred[n1]->start,pred[n1]->end,pred[n1]->cov,pred[n1]->exons.Count(),
 									n2,pred[n2]->start,pred[n2]->end,pred[n2]->cov,pred[n2]->exons.Count(),retainedintron(pred,n1,n2,lowintron));
 							dbg_falseflag(pred,n2,"retained-intron");
+							if(pd_enabled()) {
+								char pk_payload[256];
+								snprintf(pk_payload, sizeof(pk_payload),
+									"\"reason\":\"retained_intron\",\"cov\":%.4f,\"nexons\":%d,\"stage\":\"pairwise\"",
+									pred[n2]->cov, pred[n2]->exons.Count());
+								pd_emit("pred_kill", bundleData->refseq.chars(),
+									(unsigned long)pred[n2]->start, (unsigned long)pred[n2]->end,
+									pred[n2]->strand, pk_payload);
+							}
 							pred[n2]->flag=false;
 							//if(pred[n2]->linkpred) pred[n2]->linkpred->flag=false;
 							//}
@@ -18249,7 +18435,17 @@ int print_predcluster(GList<CPrediction>& pred,int geneno,GStr& refname,
 	    				//else if(pred[n2]->cov<isofrac*pred[n1]->cov) pred[n2]->flag=false;  // I am only considering inclusions here since this might change allocations
 	    				else if(pred[n2]->exons.Count()<=pred[n1]->exons.Count() &&
 						        pred[n1]->cov>pred[n2]->cov*DROP && included_pred(pred,n1,n2,(uint)bundleData->start,bpcov)) {
-	    					dbg_falseflag(pred,n2,"included-in-n1-via-DROP"); pred[n2]->flag=false;
+	    					dbg_falseflag(pred,n2,"included-in-n1-via-DROP");
+	    					if(pd_enabled()) {
+	    						char pk_payload[256];
+	    						snprintf(pk_payload, sizeof(pk_payload),
+	    							"\"reason\":\"included_drop\",\"cov\":%.4f,\"nexons\":%d,\"stage\":\"pairwise\"",
+	    							pred[n2]->cov, pred[n2]->exons.Count());
+	    						pd_emit("pred_kill", bundleData->refseq.chars(),
+	    							(unsigned long)pred[n2]->start, (unsigned long)pred[n2]->end,
+	    							pred[n2]->strand, pk_payload);
+	    					}
+	    					pred[n2]->flag=false;
 	    					//if(pred[n2]->linkpred) pred[n2]->linkpred->flag=false;
 	    					//fprintf(stderr,"falseflag: ...included elimination of pred[%d] n2=%d by n1=%d\n",n2,n2,n1);
 	    				}
@@ -18406,11 +18602,12 @@ int print_predcluster(GList<CPrediction>& pred,int geneno,GStr& refname,
 						i=exord[j].predno;
 						n=nextmaxint->node[i].predno;
 						bool longunder=false;
+						float isofraclong=isofrac;
 
 						if(pred[n]->strand=='+') s=1;
 						else s=0;
 						if(!pred[n]->t_eq) {
-							float isofraclong=isofrac;
+							isofraclong=isofrac;
 							if(pred[n]->cov>CHI_WIN) isofraclong=isofrac*ERROR_PERC*DROP; // more abundant transcript have higher error tollerance
 							else if(pred[n]->cov>CHI_THR) isofraclong=isofrac*DROP;
 							//else if(pred[n]->cov>1/ERROR_PERC) isofraclong=isofrac*DROP;
@@ -18423,6 +18620,15 @@ int print_predcluster(GList<CPrediction>& pred,int geneno,GStr& refname,
 
 						if(longunder) {
 							fprintf(stderr,"[DBG329-longunder] pred[%d] %d-%d cov=%.2f nexons=%d isofrac=%.4f multicov=%.2f usedcov=%.2f\n",n,pred[n]->start,pred[n]->end,pred[n]->cov,pred[n]->exons.Count(),isofrac,multicov[s],usedcov[s]);
+							if(pd_enabled()) {
+								char pk_payload[512];
+								snprintf(pk_payload, sizeof(pk_payload),
+									"\"reason\":\"isofrac\",\"cov\":%.4f,\"usedcov\":%.4f,\"multicov\":%.4f,\"isofraclong\":%.6f,\"nexons\":%d,\"stage\":\"isofrac\"",
+									pred[n]->cov, usedcov[s], multicov[s], (double)isofraclong, pred[n]->exons.Count());
+								pd_emit("pred_kill", bundleData->refseq.chars(),
+									(unsigned long)pred[n]->start, (unsigned long)pred[n]->end,
+									pred[n]->strand, pk_payload);
+							}
 							pred[n]->flag=false;
 							//if(pred[n]->linkpred) pred[n]->linkpred->flag=false;
 						}

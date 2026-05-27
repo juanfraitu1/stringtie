@@ -1,6 +1,7 @@
 //#define GFF_DEBUG 1 //debugging guides loading
 #include "rlink.h"
 #include "tmerge.h"
+#include "parity_decisions.h"
 #ifndef NOTHREADS
 #include "GThreads.h"
 #endif
@@ -291,6 +292,9 @@ int waitForData(BundleData* bundles);
 TInputFiles bamreader;
 
 int main(int argc, char* argv[]) {
+
+ // Parity decisions logger — env-gated (STRINGTIE_PARITY_LOG).
+ pd_init_from_env();
 
  // == Process arguments.
  GArgs args(argc, argv,
