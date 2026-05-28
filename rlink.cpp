@@ -9669,7 +9669,7 @@ float best_trf_match(CTransfrag *t,GVec<CTransfrag>& keeptrf,GPVec<CGraphnode>& 
 
 
 void parse_trflong(int gno,int geneno,char sign,GVec<CTransfrag> &keeptrf,GVec<int> &checktrf,GVec<int>& trflong,GVec<int> &path, GBitVec &pathpat,GPVec<CTransfrag>& transfrag,
-		GIntHash<int> &gpos, GBitVec& istranscript,GPVec<CGraphnode>& no2gnode,GPVec<GffObj>& guides,GList<CPrediction>& pred,GVec<float> &nodecov,GVec<float> noderate,bool &first,bool nasc) {
+		GIntHash<int> &gpos, GBitVec& istranscript,GPVec<CGraphnode>& no2gnode,GPVec<GffObj>& guides,GList<CPrediction>& pred,GVec<float> &nodecov,GVec<float> noderate,bool &first,bool nasc,const char* chrom) {
 
 	//fprintf(stderr,"parse_trflong w/nasc=%d\n",nasc);
 	for(int f=trflong.Count()-1;f>=0;f--) { //if((!transfrag[trflong[f]]->guide && !nasc) || isNascent(guides[int(transfrag[trflong[f]]->guide-1)])==nasc) { // if this is a guide it should be reflected in the prediction downstream
@@ -9684,6 +9684,41 @@ void parse_trflong(int gno,int geneno,char sign,GVec<CTransfrag> &keeptrf,GVec<i
 		}
 
                 double longcov=transfrag[t]->abundance;
+
+		// parity_decisions: per-seed entry trace — shows processing order and nodecov state
+		if (pd_enabled() && chrom && transfrag[t]->nodes.Count() > 0) {
+			uint tf_s = no2gnode[transfrag[t]->nodes[0]]->start;
+			uint tf_e = no2gnode[transfrag[t]->nodes.Last()]->end;
+			std::string ti;
+			int n_ti = 0;
+			for (int ni = 0; ni + 1 < transfrag[t]->nodes.Count(); ni++) {
+				CGraphnode* na = no2gnode[transfrag[t]->nodes[ni]];
+				CGraphnode* nb = no2gnode[transfrag[t]->nodes[ni+1]];
+				if (na->end + 1 < nb->start) {
+					if (!ti.empty()) ti.push_back(',');
+					char ibuf[64];
+					std::snprintf(ibuf, sizeof(ibuf), "%lu-%lu",
+						(unsigned long)(na->end + 1),
+						(unsigned long)(nb->start - 1));
+					ti.append(ibuf);
+					n_ti++;
+				}
+			}
+			float mn_nc = nodecov[transfrag[t]->nodes[0]];
+			for (int ni = 1; ni < transfrag[t]->nodes.Count(); ni++) {
+				float nc = nodecov[transfrag[t]->nodes[ni]];
+				if (nc < mn_nc) mn_nc = nc;
+			}
+			char seed_hdr[256];
+			std::snprintf(seed_hdr, sizeof(seed_hdr),
+				"\"f_idx\":%d,\"t_idx\":%d,\"entry_abund\":%g,\"nodecov_min\":%g,\"n_introns\":%d,\"introns\":\"",
+				f, t, longcov, (double)mn_nc, n_ti);
+			std::string seed_tp(seed_hdr);
+			seed_tp += ti;
+			seed_tp += "\"";
+			pd_emit("parse_trflong_seed", chrom,
+				(unsigned long)tf_s, (unsigned long)tf_e, sign, seed_tp.c_str());
+		}
 
 		//if(transfrag[t]->guide) fprintf(stderr,"nasc=%d evaluate guide:%s\n",nasc,guides[int(transfrag[t]->guide-1)]->getID());
 
@@ -10172,8 +10207,8 @@ void get_trf_long_mix(int gno,int edgeno, GIntHash<int> &gpos,GPVec<CGraphnode>&
 		}
 	}
 
-	parse_trflong(gno,geneno,sign,keeptrf,checktrf,trflong,path,pathpat,transfrag,gpos,istranscript,no2gnode,guides,pred,nodecov,noderate,first,false);
-	if(!eonly && isnascent && guides.Count()) parse_trflong(gno,geneno,sign,keeptrf,checktrf,trflong,path,pathpat,transfrag,gpos,istranscript,no2gnode,guides,pred,nodecov,noderate,first,true);
+	parse_trflong(gno,geneno,sign,keeptrf,checktrf,trflong,path,pathpat,transfrag,gpos,istranscript,no2gnode,guides,pred,nodecov,noderate,first,false,bdata->refseq.chars());
+	if(!eonly && isnascent && guides.Count()) parse_trflong(gno,geneno,sign,keeptrf,checktrf,trflong,path,pathpat,transfrag,gpos,istranscript,no2gnode,guides,pred,nodecov,noderate,first,true,bdata->refseq.chars());
 
 	// parity_decisions: emit path_extracted for newly-produced predictions.
 	// p->longcov = transfrag->abundance at seed-loop entry = entry_abund (same value).
@@ -10700,8 +10735,8 @@ void get_trf_long(int gno,int edgeno, GIntHash<int> &gpos,GPVec<CGraphnode>& no2
 		 }
 	 }
 
-	 parse_trflong(gno,geneno,sign,keeptrf,checktrf,trflong,path,pathpat,transfrag,gpos,istranscript,no2gnode,guides,pred,nodecov,noderate,first,false);
-	 if(!eonly && isnascent && guides.Count()) parse_trflong(gno,geneno,sign,keeptrf,checktrf,trflong,path,pathpat,transfrag,gpos,istranscript,no2gnode,guides,pred,nodecov,noderate,first,true);
+	 parse_trflong(gno,geneno,sign,keeptrf,checktrf,trflong,path,pathpat,transfrag,gpos,istranscript,no2gnode,guides,pred,nodecov,noderate,first,false,bdata->refseq.chars());
+	 if(!eonly && isnascent && guides.Count()) parse_trflong(gno,geneno,sign,keeptrf,checktrf,trflong,path,pathpat,transfrag,gpos,istranscript,no2gnode,guides,pred,nodecov,noderate,first,true,bdata->refseq.chars());
 
 	 // parity_decisions: emit path_extracted for newly-produced predictions.
 	 // p->longcov = transfrag->abundance at seed-loop entry = entry_abund (same value).
