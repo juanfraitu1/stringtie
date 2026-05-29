@@ -4828,6 +4828,18 @@ void get_read_to_transfrag(GList<CReadAln>& readlist,int n,GVec<int> *readgroup,
 
 	for(int s=0;s<2;s++)
 		if(rgno[s]>-1) { // read is valid (has pattern) on strand s
+			if(getenv("ST_TRACE_READ_START")) {
+				int tgt=atoi(getenv("ST_TRACE_READ_START"));
+				if(abs((int)readlist[n]->start - tgt) < 4) {
+					fprintf(stderr,"[ST_READ] start=%d end=%d strand=%d count=%g nodes=",
+						(int)readlist[n]->start,(int)readlist[n]->end,s,readlist[n]->read_count);
+					for(int z=0;z<rnode[s].Count();z++){
+						CGraphnode* gn=no2gnode[s][rgno[s]][rnode[s][z]];
+						fprintf(stderr,"%d-%d,",(int)gn->start,(int)gn->end);
+					}
+					fprintf(stderr,"\n");
+				}
+			}
 			// update transfrag
 			CTransfrag *t=update_abundance(s,rgno[s],graphno[s][rgno[s]],gpos[s][rgno[s]],rpat[s],rprop[s]*readlist[n]->read_count,rnode[s],transfrag,tr2no,no2gnode[s][rgno[s]],readlist[n]->start,readlist[n]->end);
 
