@@ -9326,6 +9326,11 @@ double store_transcript(GList<CPrediction>& pred,GVec<int>& path,GVec<float>& no
 		// push
                 double usedcov=nodecov[path[i]]*nodeflux[i]*(node->end-node->start+1);
 		//fprintf(stderr,"usedcov=%f for nodecov[path[%d]]=%f nodeflux[%d]=%f node->end=%d node->start=%d\n",usedcov,i,nodecov[path[i]],i,nodeflux[i],node->end,node->start);
+		if(getenv("ST_TRACE_COV_NODES")) {
+			fprintf(stderr,"[ST_COVNODE] nid=%d %d-%d nodeflux=%.4f nodecov=%.4f usedcov_perbp=%.4f\n",
+				path[i], node->start, node->end, nodeflux[i], nodecov[path[i]],
+				(node->end>node->start)? usedcov/(node->end-node->start+1):usedcov);
+		}
 
 		uint nodestart=node->start;
 		uint nodeend=node->end;
@@ -9412,6 +9417,11 @@ double store_transcript(GList<CPrediction>& pred,GVec<int>& path,GVec<float>& no
                 exoncov.Add(excov_f);
 	}
 	if(len) cov/=len;
+
+	if(getenv("ST_TRACE_COV_NODES")) {
+		fprintf(stderr,"[ST_COVTOTAL] start=%d end=%d nexons=%d cov_perbp=%.4f\n",
+			exons.Count()?exons[0].start:0, exons.Count()?exons.Last().end:0, exons.Count(), cov);
+	}
 
 	//if(t || (cov>=readthr && len>=mintranscriptlen)) { // store transcript here; also accept some coverage fuzziness that would get eliminated later
 	//if(t || (cov>=1 && len>=mintranscriptlen)) { // store transcript here; also accept some coverage fuzziness that would get eliminated later
@@ -9834,6 +9844,7 @@ void parse_trflong(int gno,int geneno,char sign,GVec<CTransfrag> &keeptrf,GVec<i
 						len+=nodeend-nodestart+1;
 						if(nodeflux[j]>nodecov[path[j]]) nodeflux[j]=nodecov[path[j]];
                                                 double ecov=nodeflux[j]*noderate[path[j]];
+						if(getenv("ST_TRACE_COV_NODES")) fprintf(stderr,"[ST_COVNODE] nid=%d %d-%d nodeflux=%.4f noderate=%.4f nodecov_before=%.4f ecov=%.4f\n",path[j],nodestart,nodeend,nodeflux[j],noderate[path[j]],nodecov[path[j]],ecov);
 						//fprintf(stderr,"j=%d node=%d nodeflux=%f noderate=%f ecov=%f",j,path[j],nodeflux[j],noderate[path[j]],ecov/no2gnode[path[j]]->len());
 						nodecov[path[j]]-=nodeflux[j];
 						if(nodecov[path[j]]<epsilon) nodecov[path[j]]=0;
@@ -9846,6 +9857,7 @@ void parse_trflong(int gno,int geneno,char sign,GVec<CTransfrag> &keeptrf,GVec<i
 							nodeend=no2gnode[path[j]]->end;
 							if(nodeflux[j]>nodecov[path[j]]) nodeflux[j]=nodecov[path[j]];
 							ecov=nodeflux[j]*noderate[path[j]];
+							if(getenv("ST_TRACE_COV_NODES")) fprintf(stderr,"[ST_COVNODE] nid=%d %d-%d nodeflux=%.4f noderate=%.4f nodecov_before=%.4f ecov=%.4f\n",path[j],no2gnode[path[j]]->start,no2gnode[path[j]]->end,nodeflux[j],noderate[path[j]],nodecov[path[j]],ecov);
 							//fprintf(stderr,"j=%d node=%d nodeflux=%f noderate=%f ecov=%f adjecov=%f\n",j,path[j],nodeflux[j],noderate[path[j]],nodeflux[j]*noderate[path[j]]/no2gnode[path[j]]->len(),ecov/no2gnode[path[j]]->len());
 							nodecov[path[j]]-=nodeflux[j];
 							if(nodecov[path[j]]<epsilon) nodecov[path[j]]=0;
@@ -9920,6 +9932,7 @@ void parse_trflong(int gno,int geneno,char sign,GVec<CTransfrag> &keeptrf,GVec<i
 							endpoint= exons.Last().end;
 						}
 
+						if(getenv("ST_TRACE_COV_NODES")) fprintf(stderr,"[ST_COVEXONTOTAL] start=%d end=%d nexons=%d len=%d cov_sum=%.4f cov_perbp=%.4f longcov=%.4f\n",startpoint,endpoint,exons.Count(),len,cov,len?cov/len:cov,(double)longcov);
                                                 CPrediction *p=new CPrediction(geneno, g,startpoint , endpoint, (float)cov, sign, len);
 						p->exons=exons;
 						p->exoncov=exoncov;
@@ -10394,6 +10407,10 @@ void get_trf_long_mix(int gno,int edgeno, GIntHash<int> &gpos,GPVec<CGraphnode>&
 						 cov+=excov;
                                                  float fexcov=(float)excov;
                                                  exoncov.Add(fexcov);
+						 if(getenv("ST_TRACE_COV_NODES")) {
+							 fprintf(stderr,"[ST_COVEXON] %d-%d abund=%.4f excov=%.4f\n",
+								 nodestart, nodeend, transfrag[t]->abundance, excov);
+						 }
 						 j++;
 					 }
 
@@ -10424,6 +10441,10 @@ void get_trf_long_mix(int gno,int edgeno, GIntHash<int> &gpos,GPVec<CGraphnode>&
 						 if(first) { geneno++; first=false;}
 						 /*if(g) fprintf(stderr,"%s ",g->getID());
 						 fprintf(stderr,"2 Store prediction %d:%d-%d  with len=%d and abundance=%f startpoint=%d endpoint=%d\n",pred.Count(),exons[0].start ,exons.Last().end,len,cov/len,startpoint,endpoint);*/
+						 if(getenv("ST_TRACE_COV_NODES")) {
+							 fprintf(stderr,"[ST_COVEXONTOTAL] start=%d end=%d nexons=%d len=%d cov_sum=%.4f cov_perbp=%.4f abund=%.4f\n",
+								 startpoint, endpoint, exons.Count(), len, cov, len?cov/len:cov, transfrag[t]->abundance);
+						 }
 						 CPrediction *p=new CPrediction(geneno, g,startpoint , endpoint, cov, sign, len);
 						 p->exons=exons;
 						 p->exoncov=exoncov;
@@ -10529,6 +10550,8 @@ void get_trf_long_mix(int gno,int edgeno, GIntHash<int> &gpos,GPVec<CGraphnode>&
 		 while(p<pred.Count()) {
 			 if(pred[p]->cov) {
 				 //fprintf(stderr,"Pred[%d] has coverage=%.1f (totalcov=%.1f)\n",p,pred[p]->cov,pred[p]->cov/abs(pred[p]->tlen));
+				 if(getenv("ST_TRACE_COV_NODES") && pred[p]->start>54231000 && pred[p]->end<54291000)
+					 fprintf(stderr,"[ST_NORM] start=%d end=%d nexons=%d cov_before=%.4f tlen=%d cov_after=%.4f\n",pred[p]->start,pred[p]->end,pred[p]->exons.Count(),pred[p]->cov,(int)abs(pred[p]->tlen),pred[p]->cov/abs(pred[p]->tlen));
 				 pred[p]->cov/=abs(pred[p]->tlen);
 				 for(int i=0;i<pred[p]->exons.Count();i++)
 					 pred[p]->exoncov[i]/=pred[p]->exons[i].len();
@@ -11051,6 +11074,8 @@ void get_trf_long(int gno,int edgeno, GIntHash<int> &gpos,GPVec<CGraphnode>& no2
 		 int p=npred;
 		 while(p<pred.Count()) {
 			 if(pred[p]->cov) {
+				 if(getenv("ST_TRACE_COV_NODES") && pred[p]->start>54231000 && pred[p]->end<54291000)
+					 fprintf(stderr,"[ST_NORM2] start=%d end=%d nexons=%d cov_before=%.4f tlen=%d cov_after=%.4f\n",pred[p]->start,pred[p]->end,pred[p]->exons.Count(),pred[p]->cov,(int)abs(pred[p]->tlen),pred[p]->cov/abs(pred[p]->tlen));
 				 pred[p]->cov/=abs(pred[p]->tlen);
 				 for(int i=0;i<pred[p]->exons.Count();i++)
 					 pred[p]->exoncov[i]/=pred[p]->exons[i].len();
@@ -17968,6 +17993,9 @@ int print_predcluster(GList<CPrediction>& pred,int geneno,GStr& refname,
 		if(pred[npred]->cov<0) pred[npred]->cov=ERROR_PERC;
 	}
 
+	if(getenv("ST_TRACE_COV_NODES")) for(int z=0;z<pred.Count();z++) if(pred[z]->start>54231000 && pred[z]->end<54291000)
+		fprintf(stderr,"[ST_PPCENTRY] start=%d end=%d nexons=%d cov=%.4f longcov=%.4f\n",pred[z]->start,pred[z]->end,pred[z]->exons.Count(),pred[z]->cov,pred[z]->longcov);
+
 	//fprintf(stderr,"There are %d pred in print_predcluster predcount=%d\n",npred,pred.Count());
 
 	OvlTracker overlaps(npred);
@@ -18102,6 +18130,14 @@ int print_predcluster(GList<CPrediction>& pred,int geneno,GStr& refname,
 	}
 	lowintron.Add(intron);
 
+	if(getenv("ST_ILMASK") && pred[0]->exons.Count()>=2) {
+		fprintf(stderr,"[ILMASK] %c ",pred[0]->strand);
+		for(int z=0;z<pred[0]->exons.Count()-1;z++) fprintf(stderr,"%d",intron[z]?1:0);
+		fprintf(stderr," ");
+		for(int z=1;z<pred[0]->exons.Count();z++) fprintf(stderr,"%d-%d,",pred[0]->exons[z-1].end+1,pred[0]->exons[z].start-1);
+		fprintf(stderr,"\n");
+	}
+
 	nextmaxint=maxint;
 	for(int n=1;n<npred;n++) {
 
@@ -18215,6 +18251,13 @@ int print_predcluster(GList<CPrediction>& pred,int geneno,GStr& refname,
 			pd_emit("pred_intron_low",bundleData->refseq.chars(),
 				(unsigned long)pred[n]->start,(unsigned long)pred[n]->end,
 				pred[n]->strand,payload);
+		}
+		if(getenv("ST_ILMASK") && pred[n]->exons.Count()>=2) {
+			fprintf(stderr,"[ILMASK] %c ",pred[n]->strand);
+			for(int z=0;z<pred[n]->exons.Count()-1;z++) fprintf(stderr,"%d",intron[z]?1:0);
+			fprintf(stderr," ");
+			for(int z=1;z<pred[n]->exons.Count();z++) fprintf(stderr,"%d-%d,",pred[n]->exons[z-1].end+1,pred[n]->exons[z].start-1);
+			fprintf(stderr,"\n");
 		}
 		lowintron.Add(intron);
 
@@ -18652,6 +18695,7 @@ int print_predcluster(GList<CPrediction>& pred,int geneno,GStr& refname,
 							}
 							else if(pred[n]->cov<isofraclong*usedcov[s]) longunder=true;
 						}
+						if(getenv("ST_TRACE_COV_NODES")) fprintf(stderr,"[ST_ISOFRAC] start=%d end=%d nexons=%d cov=%.4f isofraclong=%.6f multicov=%.4f usedcov=%.4f longunder=%d\n",pred[n]->start,pred[n]->end,pred[n]->exons.Count(),pred[n]->cov,(double)isofraclong,multicov[s],usedcov[s],(int)longunder);
 
 						if(longunder) {
 							fprintf(stderr,"[DBG329-longunder] pred[%d] %d-%d cov=%.2f nexons=%d isofrac=%.4f multicov=%.2f usedcov=%.2f\n",n,pred[n]->start,pred[n]->end,pred[n]->cov,pred[n]->exons.Count(),isofrac,multicov[s],usedcov[s]);
